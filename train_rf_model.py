@@ -1,83 +1,50 @@
-import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import LabelEncoder
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, confusion_matrix
-import joblib
-import os
+"""Train the Random Forest packet classifier and save it for the dashboard.
 
-# -----------------------------
-# Step 1: Load CSVs
-# -----------------------------
-print("[*] Loading CSV files...")
-benign_file = "analysis/csv/benign_sample.csv"
-malicious_file = "analysis/csv/malicious.csv"
+Usage:
+    python train_rf_model.py [--data-dir Analysis/CSV] [--model models/rf_model.joblib]
+"""
 
-df_benign = pd.read_csv(benign_file)
-df_malicious = pd.read_csv(malicious_file)
+import argparse
 
-# Add label column: 0 = benign, 1 = malicious
-df_benign['label'] = 0
-df_malicious['label'] = 1
+import sdn_pipeline as sp
 
-# Merge datasets
-df = pd.concat([df_benign, df_malicious], ignore_index=True)
-print(f"[+] Merged dataset rows: {len(df)}")
 
-# -----------------------------
-# Step 2: Encode categorical columns
-# -----------------------------
-le_proto = LabelEncoder()
-le_src = LabelEncoder()
-le_dst = LabelEncoder()
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--data-dir", help="folder with the benign and malicious CSVs (default: Analysis/CSV or $SDN_DATA_DIR)")
+    parser.add_argument("--model", default=str(sp.DEFAULT_MODEL_PATH), help="where to save the trained model")
+    parser.add_argument("--nrows", type=int, help="read at most this many rows from each CSV")
+    parser.add_argument("--trees", type=int, default=100, help="number of trees in the forest")
+    args = parser.parse_args()
 
-df["Proto"] = le_proto.fit_transform(df["Proto"].astype(str))
-df["Src"] = le_src.fit_transform(df["Src"].astype(str))
-df["Dst"] = le_dst.fit_transform(df["Dst"].astype(str))
+    data_dir = sp.resolve_data_dir(args.data_dir)
+    print(f"[*] Loading CSVs from {data_dir} ...")
+    df = sp.load_dataset(data_dir, nrows=args.nrows)
+    print(f"[+] {len(df):,} packets: " + ", ".join(f"{k} {v:,}" for k, v in df["label"].value_counts().items()))
 
-# -----------------------------
-# Step 3: Save encoders
-# -----------------------------
-os.makedirs("analysis", exist_ok=True)
-joblib.dump(le_proto, "analysis/le_proto.pkl")
-joblib.dump(le_src, "analysis/le_src.pkl")
-joblib.dump(le_dst, "analysis/le_dst.pkl")
-print("[+] Saved label encoders to 'analysis/'")
+    for warning in sp.data_quality_warnings(df):
+        print(f"[!] {warning}")
 
-# -----------------------------
-# Step 4: Prepare features
-# -----------------------------
-drop_cols = ["Timestamp", "Info", "label"]
-X = df.drop(columns=drop_cols, errors="ignore")
-y = df['label']
+    print("[*] Training Random Forest (last 30% of each capture held out) ...")
+    bundle = sp.train_model(df, n_estimators=args.trees)
+    m = bundle["metrics"]
 
-# Convert all remaining columns to numeric
-for col in X.columns:
-    X[col] = pd.to_numeric(X[col], errors='coerce')
-X = X.fillna(0)
+    (tn, fp), (fn, tp) = m["confusion_matrix"]
+    print(f"\nHeld-out evaluation on {m['n_test']:,} packets (trained on {m['n_train']:,}):")
+    print(f"  accuracy  {m['accuracy']:.3f}")
+    print(f"  precision {m['precision']:.3f}")
+    print(f"  recall    {m['recall']:.3f}")
+    print(f"  F1        {m['f1']:.3f}")
+    print("\n                 predicted Benign  predicted Malicious")
+    print(f"  actual Benign    {tn:>14,}  {fp:>18,}")
+    print(f"  actual Malicious {fn:>14,}  {tp:>18,}")
+    print("\nFeature importance:")
+    for name, value in sorted(m["feature_importance"].items(), key=lambda kv: -kv[1]):
+        print(f"  {name:<14} {value:.3f}")
 
-# -----------------------------
-# Step 5: Split dataset
-# -----------------------------
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.3, random_state=42)
-print("[*] Training Random Forest...")
+    path = sp.save_bundle(bundle, args.model)
+    print(f"\n[+] Model saved to {path}")
 
-# -----------------------------
-# Step 6: Train model
-# -----------------------------
-rf = RandomForestClassifier(n_estimators=100, n_jobs=-1, random_state=42)
-rf.fit(X_train, y_train)
 
-# -----------------------------
-# Step 7: Evaluate
-# -----------------------------
-y_pred = rf.predict(X_test)
-print("\n✅ Model Evaluation:")
-print(confusion_matrix(y_test, y_pred))
-print(classification_report(y_test, y_pred))
-
-# -----------------------------
-# Step 8: Save model
-# -----------------------------
-joblib.dump(rf, "analysis/rf_model.pkl")
-print("[+] Trained Random Forest model saved as 'analysis/rf_model.pkl'")
+if __name__ == "__main__":
+    main()

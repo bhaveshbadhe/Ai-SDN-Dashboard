@@ -1,43 +1,46 @@
-import pandas as pd
+"""Quick look at the captures: summary statistics and a protocol breakdown chart.
+
+Usage:
+    python visualize_predictions.py [--data-dir Analysis/CSV] [--out protocols.html]
+"""
+
+import argparse
+
 import plotly.express as px
 
-# CSV file paths
-benign_csv = "analysis/csv/benign_sample.csv"
-malicious_csv = "analysis/csv/malicious.csv"
+import sdn_pipeline as sp
 
-# Load CSVs
-df_benign = pd.read_csv(benign_csv)
-df_malicious = pd.read_csv(malicious_csv)
 
-# Combine datasets
-df = pd.concat([df_benign, df_malicious], ignore_index=True)
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--data-dir", help="folder with the benign and malicious CSVs")
+    parser.add_argument("--out", help="save the chart to this HTML file instead of opening a browser")
+    args = parser.parse_args()
 
-# Display first 5 rows
-print("=== First 5 rows ===")
-print(df.head())
+    df = sp.load_dataset(args.data_dir)
 
-# Summary statistics
-total_packets = len(df)
-total_columns = df.shape[1]
+    print("=== First 5 rows ===")
+    print(df[["timestamp", "src_ip", "dst_ip", "protocol", "packet_size", "label"]].head())
 
-print("\n=== Summary Statistics ===")
-print(f"Total Packets: {total_packets}")
-print(f"Total Columns: {total_columns}")
+    print("\n=== Summary ===")
+    print(f"Total packets: {len(df):,}")
+    print(df.groupby("label").agg(packets=("protocol", "size"), mean_size=("packet_size", "mean"),
+                                  median_rate_pps=("pkts_last_1s", "median")).round(1))
+    for warning in sp.data_quality_warnings(df):
+        print(f"[!] {warning}")
 
-# Pick the first column to show counts
-first_col = df.columns[0]
-counts_df = df[first_col].value_counts().reset_index()
-counts_df.columns = [first_col, "count"]
+    counts = df.groupby(["label", "protocol"]).size().reset_index(name="packets")
+    print("\n=== Packets by protocol ===")
+    print(counts.to_string(index=False))
 
-print(f"\n=== Counts of '{first_col}' ===")
-print(counts_df)
+    fig = px.bar(counts, x="protocol", y="packets", color="label", barmode="group", log_y=True,
+                 title="Packets by protocol and capture label (log scale)")
+    if args.out:
+        fig.write_html(args.out)
+        print(f"\n[+] Chart saved to {args.out}")
+    else:
+        fig.show()
 
-# Plot pie chart
-fig = px.pie(
-    counts_df,
-    names=first_col,
-    values="count",
-    title=f"Distribution of '{first_col}'",
-    color_discrete_sequence=px.colors.qualitative.Set2
-)
-fig.show()
+
+if __name__ == "__main__":
+    main()
